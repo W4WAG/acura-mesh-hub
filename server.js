@@ -13,6 +13,7 @@
  *   GET  /pw/stats, /pw/open, /pw/world   Path Watch status and world map (see pathwatch.js)
  *   GET  /arc/start, /arc/data    worldwide Antenna Report Card tests (key required)
  *   GET  /aprs/near, /aprs/stats  live APRS stations near any location (see aprs.js)
+ *   GET  /stat                    ACURA-Bot repeater readings from #acurastat (see acurastat.js)
  *   GET  /                        health check
  *
  * Also polls LetsMesh (api.letsmesh.net) for the region, so the page has data
@@ -73,6 +74,8 @@ function decodeRaw(hex) {
     hash: crypto.createHash('sha256').update(Buffer.concat([Buffer.from([typeNum]), payload])).digest('hex').slice(0, 16).toUpperCase(),
   };
   if (typeNum === 4) out.advert = decodeAdvert(payload);
+  Object.defineProperty(out, '_tn', { value: typeNum });
+  Object.defineProperty(out, '_pl', { value: payload });
   return out;
 }
 
@@ -135,6 +138,7 @@ function handleMessage(topic, buf, clientId) {
 
   const now = Math.floor(Date.now() / 1000);
   const hash = String(pick(msg, ['hash']) || d.hash).replace(/[^0-9A-Fa-f]/g, '').toUpperCase() || d.hash;
+  try { require('./acurastat.js').onPacket(d._tn, d._pl, hash, origin); } catch (e) { console.error('stat error', e.message); }
   const rec = { t: now, h: hash, ty: d.type, rt: d.route, pa: d.path, o: origin, snr: num(pick(msg, ['SNR', 'snr'])) };
   packets.push(rec);
   if (packets.length > 1500) packets.splice(0, packets.length - 1500);
@@ -365,6 +369,11 @@ const server = http.createServer((req, res) => {
     if (url === '/arc/start') return send(200, pw.testStart(q.get('call')));
     if (url === '/arc/data') return send(200, pw.testData(q.get('call')));
     return send(404, { ok: false });
+  }
+  if (url === '/stat') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': ALLOW_ORIGIN, 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(require('./acurastat.js').summary()));
+    return;
   }
   if (url.indexOf('/aprs/') === 0) {
     require('./aprs.js').handle(req, res, ALLOW_ORIGIN);
