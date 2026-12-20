@@ -107,6 +107,27 @@ const nodes = new Map();     // pubkey -> {n, r, lat, lon, ls}
 const observers = new Map(); // observer name -> {last, m, on, c}
 const clientObserver = new Map(); // mqtt client id -> observer name
 
+/* Links: two repeaters next to each other in a packet's path heard each other on the air.
+ * Counted once per unique packet, per hour, so the website can draw the links that really carry traffic. */
+function addLinks(row, path) {
+  if (!Array.isArray(path) || path.length < 2) return;
+  row.lk = row.lk || {};
+  const done = new Set();
+  for (let i = 1; i < path.length; i++) {
+    const a = String(path[i - 1]).toLowerCase(), b = String(path[i]).toLowerCase();
+    if (!a || !b || a === b) continue;
+    const key = a < b ? a + '>' + b : b + '>' + a;
+    if (done.has(key)) continue;
+    done.add(key);
+    row.lk[key] = (row.lk[key] || 0) + 1;
+  }
+}
+
+/* Repeater IDs the club has confirmed by hand (first hex characters of each public key -> name).
+ * Edit ids.json to add more. These win over names learned from adverts. */
+let manualIds = {};
+try { const j = require('./ids.json'); for (const k in j) if (/^[0-9a-f]{2,8}$/i.test(k) && typeof j[k] === 'string') manualIds[k.toLowerCase()] = j[k].slice(0, 40); } catch (e) { manualIds = {}; }
+
 function hourKey(t) { return new Date(t * 1000).toISOString().slice(0, 13).replace(/[-T]/g, ''); }
 
 function num(v) { const n = parseFloat(v); return Number.isFinite(n) ? n : null; }
@@ -152,6 +173,7 @@ function handleMessage(topic, buf, clientId) {
     row.n++;
     row.ty[d.type] = (row.ty[d.type] || 0) + 1;
     for (const p of new Set(d.path)) row.rp[p] = (row.rp[p] || 0) + 1;
+    addLinks(row, d.path);
     hours.set(k, row);
   }
 
@@ -212,6 +234,7 @@ function lmIngest(p) {
     row.n++;
     row.ty[ty] = (row.ty[ty] || 0) + 1;
     for (const x of new Set(path)) row.rp[x] = (row.rp[x] || 0) + 1;
+    addLinks(row, path);
     hours.set(k, row);
   }
 }
@@ -290,6 +313,10 @@ function prefixNames() {
   }
   const out = {};
   for (const p in map) if (map[p].size === 1) out[p] = [...map[p]][0];
+  for (const k in manualIds) {
+    out[k] = manualIds[k];
+    for (const L of [2, 4, 6]) if (k.length > L) { const sp = k.slice(0, L); if (!(sp in out) || map[sp] === undefined) out[sp] = manualIds[k]; }
+  }
   return out;
 }
 
@@ -314,7 +341,7 @@ function live() {
   const lastHour = all.filter((g) => g.t > now - 3600).length;
 
   // 24-hour history
-  const hrs = []; const types = {}; const rp = {}; let tot24 = 0;
+  const hrs = []; const types = {}; const rp = {}; const lk = {}; let tot24 = 0;
   for (let i = 23; i >= 0; i--) {
     const ts = now - i * 3600;
     const row = hours.get(hourKey(ts)) || { n: 0, ty: {}, rp: {} };
@@ -322,7 +349,10 @@ function live() {
     tot24 += row.n;
     for (const k in row.ty) types[k] = (types[k] || 0) + row.ty[k];
     for (const k in row.rp) rp[k] = (rp[k] || 0) + row.rp[k];
+    if (row.lk) for (const k in row.lk) lk[k] = (lk[k] || 0) + row.lk[k];
   }
+  // Real links heard in the last 24 hours: [nameA, nameB, packets, idA, idB], busiest first
+  const links = Object.entries(lk).sort((a, b) => b[1] - a[1]).slice(0, 150).map(([k, c]) => { const [a, b] = k.split('>'); return [nm(a), nm(b), c, a, b]; });
   const top = Object.entries(rp).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([p, c]) => ({ n: nm(p), c }));
 
   // Observers
@@ -338,7 +368,7 @@ function live() {
     }
   }
 
-  return { region: REGION, now, since: startedAt, source: lmStatus.ok ? 'hub+letsmesh' : 'hub', tick, lastHour, tot24, hours: hrs, types, top, obs, nodes: map, cnt };
+  return { region: REGION, now, since: startedAt, source: lmStatus.ok ? 'hub+letsmesh' : 'hub', tick, lastHour, tot24, hours: hrs, types, top, obs, nodes: map, cnt, links };
 }
 
 /* ---------------- HTTP server ---------------- */
