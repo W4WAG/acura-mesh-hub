@@ -3,6 +3,8 @@
  * Reads two public MeshCore hashtag channels from the packets observers send to the hub:
  *   #imok     - Safe & Well check-ins:   "OK Galloway, family of 4"
  *   #powerout - power outage reports:    "OUT Absecon"  /  "BACK Absecon" when power returns
+ *   #mailbox  - Chris's mailbox bot. Only COUNTS how it is used (mail sent, inbox checks, help).
+ *               The words of any mailbox message are never kept or shown.
  * The hub only listens (it never transmits). GET /ch returns the Safe & Well list and the
  * outage count by town for acuramesh.org. Hashtag channel keys come from the channel name,
  * so anyone who joins the channel in the MeshCore app can post to it.
@@ -10,7 +12,7 @@
 'use strict';
 const crypto = require('crypto');
 
-const CHANNELS = ['#imok', '#powerout'];
+const CHANNELS = ['#imok', '#powerout', '#mailbox'];
 const keys = CHANNELS.map((name) => {
   const secret = crypto.createHash('sha256').update(name, 'utf8').digest().slice(0, 16);
   return { name, secret, hash: crypto.createHash('sha256').update(secret).digest()[0] };
@@ -90,6 +92,7 @@ function onPacket(type, payload, hash) {
   if (!m) return;
   seen.set(hash, now);
   stats.decoded++;
+  if (m.ch === '#mailbox') { mailbox(m, now); return; } // counts only, never the message
   const name = clean(m.sender, 40) || 'Unknown';
   const text = clean(m.text, 120);
   const town = findTown(text);
@@ -104,6 +107,31 @@ function onPacket(type, payload, hash) {
     const tn = town ? town[0] : '';
     outs.set(name.toLowerCase() + '|' + tn, { name, town: tn, t: now, back });
   }
+}
+
+/* #mailbox: per-day counts (Eastern time). Nothing anyone wrote is stored. */
+const mail = { days: {}, last: 0, botLast: 0 };
+function dayKey(t) { return new Date(t * 1000).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }); }
+function mailbox(m, now) {
+  const tx = String(m.text || '').trim();
+  const k = dayKey(now);
+  const d = mail.days[k] || (mail.days[k] = { sent: 0, checks: 0, help: 0, other: 0, users: [] });
+  let kind = 'other';
+  if (/^(send\s*)?@\S+/i.test(tx)) kind = 'sent';
+  else if (/^(inbox|check|mail|read)\b/i.test(tx)) kind = 'checks';
+  else if (/^(menu|help|\?)/i.test(tx)) kind = 'help';
+  if (kind === 'other' && /bot|mailbox|postmaster/i.test(m.sender || '')) { mail.botLast = now; return; }
+  d[kind]++;
+  const who = crypto.createHash('sha256').update(String(m.sender || '').toLowerCase()).digest('hex').slice(0, 10);
+  if (!d.users.includes(who)) d.users.push(who);
+  mail.last = now;
+  const keep = Object.keys(mail.days).sort();
+  while (keep.length > 14) delete mail.days[keep.shift()];
+}
+function mailSummary() {
+  const out = {};
+  for (const [k, d] of Object.entries(mail.days)) out[k] = { sent: d.sent, checks: d.checks, help: d.help, other: d.other, users: d.users.length };
+  return { days: out, last: mail.last, botLast: mail.botLast };
 }
 
 function prune() {
@@ -137,6 +165,7 @@ function summary() {
     restored,
     recent: recent.slice().reverse(),
     towns: TOWNS.map((t) => t[0]),
+    mailbox: mailSummary(),
     stats,
   };
 }
