@@ -23,6 +23,7 @@ const relay = new Map();    // 'YYYYMMDDHH' -> {id: count}
 const lastPath = {};        // id -> t
 const adverts = {};         // id -> {t, flood, name, lat, lon}
 const days = {};            // 'YYYY-MM-DD' -> records
+const heard = new Map();     // Welcome wall: pubkey prefix -> {n: name, r: role, f: first heard, l: last heard}. Never a location.
 const advGeo = {};          // id -> [lat, lon] from adverts
 
 function hourKey(t) { return new Date(t * 1000).toISOString().slice(0, 13); }
@@ -45,6 +46,16 @@ function onPacket(d, hash, now) {
     if (d.advert.name) a.name = String(d.advert.name).slice(0, 40);
     if (d.advert.lat !== null && !(d.advert.lat === 0 && d.advert.lon === 0)) advGeo[id] = [d.advert.lat, d.advert.lon];
     adverts[id] = a;
+  }
+
+  if (d.advert && d.advert.pk && d.advert.name) {
+    const k = String(d.advert.pk).slice(0, 12).toLowerCase();
+    const h = heard.get(k) || { f: now };
+    h.n = String(d.advert.name).replace(/[\u0000-\u001f]/g, '').slice(0, 32);
+    h.r = d.advert.role || 0;
+    h.l = now;
+    heard.set(k, h);
+    if (heard.size > 3000) heard.delete(heard.keys().next().value);
   }
 
   if (seen.has(hash)) return;
@@ -127,6 +138,7 @@ function summary(names, links) {
     recent: recent.slice(-150).reverse().map((r) => ({ t: r.t, ty: r.ty, rt: r.rt, ids: r.p, names: r.p.map(nm) })),
     records: rec,
     observer: OBS,
+    heard: [...heard.entries()].map(([k, h]) => [k, h.n, h.r, h.f, h.l]),
   };
 }
 const startedAt = Math.floor(Date.now() / 1000);
