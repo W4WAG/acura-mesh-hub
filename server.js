@@ -13,6 +13,7 @@
  *   GET  /pw/stats, /pw/open, /pw/world   Path Watch status and world map (see pathwatch.js)
  *   GET  /arc/start, /arc/data    worldwide Antenna Report Card tests (key required)
  *   GET  /aprs/near, /aprs/stats  live APRS stations near any location (see aprs.js)
+ *   GET  /reports                 per-repeater reports, recent packet paths and daily distance records (see reports.js)
  *   GET  /ch                      #imok Safe & Well check-ins and #powerout outage reports (see channels.js)
  *   GET  /stat                    ACURA-Bot repeater readings from #acurastat (see acurastat.js)
  *   GET  /                        health check
@@ -162,6 +163,7 @@ function handleMessage(topic, buf, clientId) {
   const hash = String(pick(msg, ['hash']) || d.hash).replace(/[^0-9A-Fa-f]/g, '').toUpperCase() || d.hash;
   try { require('./acurastat.js').onPacket(d._tn, d._pl, hash, origin); } catch (e) { console.error('stat error', e.message); }
   try { require('./channels.js').onPacket(d._tn, d._pl, hash); } catch (e) { console.error('channels error', e.message); }
+  try { require('./reports.js').onPacket(d, hash, now); } catch (e) { console.error('reports error', e.message); }
   const rec = { t: now, h: hash, ty: d.type, rt: d.route, pa: d.path, o: origin, snr: num(pick(msg, ['SNR', 'snr'])) };
   packets.push(rec);
   if (packets.length > 1500) packets.splice(0, packets.length - 1500);
@@ -401,6 +403,13 @@ const server = http.createServer((req, res) => {
     if (url === '/arc/start') return send(200, pw.testStart(q.get('call')));
     if (url === '/arc/data') return send(200, pw.testData(q.get('call')));
     return send(404, { ok: false });
+  }
+  if (url === '/reports') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': ALLOW_ORIGIN, 'Cache-Control': 'public, max-age=30' });
+    let links = [];
+    try { links = live().links || []; } catch (e) { links = []; }
+    res.end(JSON.stringify(require('./reports.js').summary(prefixNames(), links)));
+    return;
   }
   if (url === '/ch') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': ALLOW_ORIGIN, 'Cache-Control': 'no-store' });
